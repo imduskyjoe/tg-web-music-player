@@ -1,0 +1,5 @@
+fastapi
+uvicorn[standard]
+websockets
+yt-dlp
+python-telegram-bot>=21.0
