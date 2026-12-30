@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Telegram Web Music Player</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --card: #ffffff;
+      --primary: #1a73e8;
+      --primary-hover: #1557b0;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+    }
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 16px; background: var(--bg); color: var(--text); }
+    .container { max-width: 480px; margin: 0 auto; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 14px;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
+    }
+    h1 { font-size: 18px; margin: 0 0 12px; color: var(--primary); }
+    .search-row { display: flex; gap: 8px; }
+    input[type="text"] {
+      flex: 1; padding: 10px 12px; border: 1px solid var(--border);
+      border-radius: 8px; font-size: 14px; outline: none;
+    }
+    input[type="text"]:focus { border-color: var(--primary); }
+    button {
+      padding: 10px 14px; border: none; border-radius: 8px;
+      background: var(--primary); color: #fff; font-weight: 600;
+      cursor: pointer; font-size: 14px;
+    }
+    button:hover { background: var(--primary-hover); }
+    button.secondary { background: #e8f0fe; color: var(--primary); }
+    .now-playing { display: flex; gap: 12px; align-items: center; }
+    .thumb {
+      width: 64px; height: 64px; border-radius: 10px; object-fit: cover;
+      background: #e5e7eb; flex-shrink: 0;
+    }
+    .meta { flex: 1; min-width: 0; }
+    .title { font-weight: 600; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+    .controls { display: flex; gap: 8px; margin-top: 12px; }
+    audio { width: 100%; margin-top: 12px; height: 36px; }
+    .queue-item {
+      display: flex; justify-content: space-between; align-items: center;
+      padding: 8px 0; border-bottom: 1px solid var(--border); font-size: 13px;
+    }
+    .queue-item:last-child { border-bottom: none; }
+    .empty { font-size: 13px; color: var(--muted); text-align: center; padding: 8px 0; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="card">
+      <h1>Telegram Music Player</h1>
+      <div class="search-row">
+        <input id="query" type="text" placeholder="Song name or YouTube URL..." />
+        <button id="addBtn" onclick="addTrack()">Add</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div id="nowPlayingArea" class="empty">Nothing playing. Add a song above.</div>
+      <audio id="audio" controls autoplay></audio>
+      <div class="controls">
+        <button class="secondary" onclick="togglePlay()">Play / Pause</button>
+        <button onclick="skipTrack()">Skip</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h1 style="font-size:15px;">Up Next Queue</h1>
+      <div id="queueList" class="empty">Queue is empty</div>
+    </div>
+  </div>
+
+  <script>
+    const tg = window.Telegram?.WebApp;
+    if (tg) tg.ready();
+    const userName = tg?.initDataUnsafe?.user?.first_name || "Listener";
+
+    const audio = document.getElementById("audio");
+    let currentTrackId = null;
+
+    function connectWS() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${location.host}/ws`);
+      ws.onmessage = (event) => {
+        const msg = JSON.parse(event.data);
+        if (msg.type === "state") renderState(msg.data);
+      };
+      ws.onclose = () => setTimeout(connectWS, 2000);
+    }
+
+    function renderState(data) {
+      const np = document.getElementById("nowPlayingArea");
+      if (data.current) {
+        np.className = "now-playing";
+        np.innerHTML = `
+          <img class="thumb" src="${data.current.thumbnail || ""}" alt="" />
+          <div class="meta">
+            <div class="title">${data.current.title}</div>
+            <div class="sub">Added by ${data.current.added_by}</div>
+          </div>
+        `;
+        if (currentTrackId !== data.current.id) {
+          currentTrackId = data.current.id;
+          audio.src = data.current.url;
+        }
+        if (data.is_playing) {
+          audio.play().catch(() => {});
+        } else {
+          audio.pause();
+        }
+      } else {
+        currentTrackId = null;
+        audio.src = "";
+        np.className = "empty";
+        np.textContent = "Nothing playing. Add a song above.";
+      }
+
+      const qList = document.getElementById("queueList");
+      if (!data.queue.length) {
+        qList.className = "empty";
+        qList.textContent = "Queue is empty";
+      } else {
+        qList.className = "";
+        qList.innerHTML = data.queue
+          .map((t, i) => `
+            <div class="queue-item">
+              <span>${i + 1}. ${t.title}</span>
+              <span class="sub">${t.added_by}</span>
+            </div>
+          `).join("");
+      }
+    }
+
+    audio.addEventListener("ended", () => skipTrack());
+
+    async function addTrack() {
+      const input = document.getElementById("query");
+      const btn = document.getElementById("addBtn");
+      const query = input.value.trim();
+      if (!query) return;
+      btn.disabled = true;
+      btn.textContent = "Adding...";
+      try {
+        await fetch("/api/add", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ query, added_by: userName }),
+        });
+        input.value = "";
+      } finally {
+        btn.disabled = false;
+        btn.textContent = "Add";
+      }
+    }
+
+    async function skipTrack() {
+      await fetch("/api/skip", { method: "POST" });
+    }
+
+    async function togglePlay() {
+      await fetch("/api/toggle", { method: "POST" });
+    }
+
+    connectWS();
+  </script>
+</body>
+</html>
